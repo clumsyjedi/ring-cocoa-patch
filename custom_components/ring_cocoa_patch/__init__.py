@@ -42,7 +42,37 @@ def _apply_fcm_padding_fix() -> None:
         def pad(value: str) -> str:
             return value + "=" * (-len(value) % 4)
 
-        return orig(credentials, pad(crypto_key_str), pad(salt_str), raw_data)
+        try:
+            return orig(credentials, pad(crypto_key_str), pad(salt_str), raw_data)
+        except Exception as err:  # noqa: BLE001
+            # Ring appears to have moved to RFC 8188 aes128gcm payloads, where
+            # the salt and sender key live in the payload header and the
+            # crypto-key/encryption app-data are absent or invalid ("Invalid
+            # EC key"). Retry decoding the raw payload as aes128gcm.
+            from base64 import urlsafe_b64decode
+
+            from cryptography.hazmat.backends import default_backend
+            from cryptography.hazmat.primitives.serialization import (
+                load_der_private_key,
+            )
+            from http_ece import decrypt as http_decrypt
+
+            _LOGGER.debug("aesgcm decrypt failed (%s); retrying as aes128gcm", err)
+            der_data = urlsafe_b64decode(
+                credentials["keys"]["private"].encode("ascii") + b"========"
+            )
+            secret = urlsafe_b64decode(
+                credentials["keys"]["secret"].encode("ascii") + b"========"
+            )
+            privkey = load_der_private_key(
+                der_data, password=None, backend=default_backend()
+            )
+            return http_decrypt(
+                raw_data,
+                private_key=privkey,
+                auth_secret=secret,
+                version="aes128gcm",
+            )
 
     _padded_decrypt._cocoa_padded = True
     FcmPushClient._decrypt_raw_data = staticmethod(_padded_decrypt)
