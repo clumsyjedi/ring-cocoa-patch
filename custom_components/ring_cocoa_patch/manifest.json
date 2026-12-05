@@ -1,0 +1,15 @@
+{
+  "domain": "ring_cocoa_patch",
+  "name": "Ring cocoa_camera_v2 patch",
+  "codeowners": ["@clumsyjedi"],
+  "config_flow": true,
+  "dependencies": [],
+  "after_dependencies": ["ring"],
+  "documentation": "https://github.com/clumsyjedi/ring-cocoa-patch",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/clumsyjedi/ring-cocoa-patch/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
