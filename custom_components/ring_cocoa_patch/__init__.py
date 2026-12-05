@@ -19,6 +19,45 @@ _LOGGER = logging.getLogger(__name__)
 
 KIND = "cocoa_camera_v2"
 
+_ORIG_DECRYPT = None
+
+
+def _apply_fcm_padding_fix() -> None:
+    """Pad base64 crypto-key/salt before decrypt in firebase_messaging.
+
+    Ring now sends these values without base64 padding; FcmPushClient decodes
+    them strictly, raises binascii.Error ("Incorrect padding") and shuts down,
+    killing all live motion/ding events (home-assistant/core#196376). The same
+    file already pads the other two values it decodes; this wrapper pads all.
+    """
+    global _ORIG_DECRYPT
+    from firebase_messaging.fcmpushclient import FcmPushClient
+
+    orig = FcmPushClient._decrypt_raw_data
+    if getattr(orig, "_cocoa_padded", False):
+        return
+    _ORIG_DECRYPT = orig
+
+    def _padded_decrypt(credentials, crypto_key_str, salt_str, raw_data):
+        def pad(value: str) -> str:
+            return value + "=" * (-len(value) % 4)
+
+        return orig(credentials, pad(crypto_key_str), pad(salt_str), raw_data)
+
+    _padded_decrypt._cocoa_padded = True
+    FcmPushClient._decrypt_raw_data = staticmethod(_padded_decrypt)
+    _LOGGER.info("Patched FcmPushClient._decrypt_raw_data with base64 padding fix")
+
+
+def _remove_fcm_padding_fix() -> None:
+    global _ORIG_DECRYPT
+    if _ORIG_DECRYPT is None:
+        return
+    from firebase_messaging.fcmpushclient import FcmPushClient
+
+    FcmPushClient._decrypt_raw_data = staticmethod(_ORIG_DECRYPT)
+    _ORIG_DECRYPT = None
+
 
 async def _reload_ring_entries(hass: HomeAssistant) -> None:
     for ring_entry in hass.config_entries.async_entries("ring"):
@@ -29,10 +68,17 @@ async def _reload_ring_entries(hass: HomeAssistant) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from ring_doorbell import const as ring_const
 
+    changed = False
     if KIND not in ring_const.STICKUP_CAM_GEN3_KINDS:
         ring_const.STICKUP_CAM_GEN3_KINDS.append(KIND)
         _LOGGER.info("Added %s to ring_doorbell STICKUP_CAM_GEN3_KINDS", KIND)
+        changed = True
 
+    if _ORIG_DECRYPT is None:
+        _apply_fcm_padding_fix()
+        changed = True
+
+    if changed:
         if hass.state is CoreState.running:
             await _reload_ring_entries(hass)
         else:
@@ -50,4 +96,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if KIND in ring_const.STICKUP_CAM_GEN3_KINDS:
         ring_const.STICKUP_CAM_GEN3_KINDS.remove(KIND)
         _LOGGER.info("Removed %s from ring_doorbell STICKUP_CAM_GEN3_KINDS", KIND)
+    _remove_fcm_padding_fix()
     return True
